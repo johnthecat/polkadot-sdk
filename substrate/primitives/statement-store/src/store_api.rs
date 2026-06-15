@@ -105,6 +105,42 @@ impl From<TopicFilter> for OptimizedTopicFilter {
 	}
 }
 
+/// Serde codec encoding a `u64` as a `0x`-prefixed hex string instead of a JSON
+/// number, so JSON-RPC clients without native 64-bit integers (e.g. JavaScript,
+/// where numbers are IEEE-754 doubles) don't truncate near-`u64::MAX` expiries.
+/// Deserialization also accepts a plain number for backward compatibility.
+#[cfg(feature = "serde")]
+mod serde_u64_as_hex {
+	use serde::{de, Deserializer, Serializer};
+
+	pub fn serialize<S: Serializer>(value: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+		serializer.serialize_str(&format!("0x{:x}", value))
+	}
+
+	pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+		struct Visitor;
+
+		impl de::Visitor<'_> for Visitor {
+			type Value = u64;
+
+			fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+				f.write_str("a u64 as a hex string or a number")
+			}
+
+			fn visit_u64<E: de::Error>(self, v: u64) -> Result<u64, E> {
+				Ok(v)
+			}
+
+			fn visit_str<E: de::Error>(self, v: &str) -> Result<u64, E> {
+				let hex = v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")).unwrap_or(v);
+				u64::from_str_radix(hex, 16).map_err(de::Error::custom)
+			}
+		}
+
+		deserializer.deserialize_any(Visitor)
+	}
+}
+
 /// Reason why a statement was rejected from the store.
 #[derive(Debug, Clone, Eq, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -120,15 +156,19 @@ pub enum RejectionReason {
 	/// Attempting to replace a channel message with lower or equal expiry.
 	ChannelPriorityTooLow {
 		/// The expiry of the submitted statement.
+		#[cfg_attr(feature = "serde", serde(with = "serde_u64_as_hex"))]
 		submitted_expiry: u64,
 		/// The minimum expiry of the existing channel message.
+		#[cfg_attr(feature = "serde", serde(with = "serde_u64_as_hex"))]
 		min_expiry: u64,
 	},
 	/// Account reached its statement limit and submitted expiry is too low to evict existing.
 	AccountFull {
 		/// The expiry of the submitted statement.
+		#[cfg_attr(feature = "serde", serde(with = "serde_u64_as_hex"))]
 		submitted_expiry: u64,
 		/// The minimum expiry of the existing statement.
+		#[cfg_attr(feature = "serde", serde(with = "serde_u64_as_hex"))]
 		min_expiry: u64,
 	},
 	/// The global statement store is full and cannot accept new statements.
